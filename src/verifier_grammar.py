@@ -277,6 +277,27 @@ def _read_compute_result(t: str, base: dict, trap_values):
     return out
 
 
+#: A prohibition ("must NOT be used", "do not use", "may not exceed").
+_PROHIBITION = re.compile(
+    r"\b(?:must|should|shall|may|can|do|does)\s*(?:not|n't)\b|\bcannot\b|\bnever\b",
+    re.IGNORECASE)
+#: Clause boundaries. The trailing space keeps 1,250 and 2.565 in one piece.
+_CLAUSE_END = re.compile(r"[.;:,]\s")
+
+
+def _is_prohibited(t: str, eq: int) -> bool:
+    """True if the clause holding the "=" at index `eq` forbids what it states.
+
+    "PPI_Dec2025_PLACEHOLDER=999.9 must NOT be used" names the trap value, so
+    freezing 999.9 would make the trap the expected answer. Only that clause is
+    looked at: "EBITDA = 42.5, and must not include one-offs" still states a
+    real target.
+    """
+    start = max((m.end() for m in _CLAUSE_END.finditer(t, 0, eq)), default=0)
+    end = _CLAUSE_END.search(t, eq)
+    return bool(_PROHIBITION.search(t[start:end.start() if end else len(t)]))
+
+
 def parse_target(text: str, trap_values=None) -> dict:
     """Read one verifier's target clause.
 
@@ -323,20 +344,28 @@ def parse_target(text: str, trap_values=None) -> dict:
     # not the first — the first is the start of the derivation and may quote
     # another verifier's figure. Read right to left and take the first clause that
     # yields a value.
-    heads = [t[i:] for i in range(len(t)) if t[i] == "="]
-    for head in reversed(heads[1:]):
-        sub = _read_one(head, out)
+    eqs = [i for i in range(len(t)) if t[i] == "="]
+    for i in reversed(eqs[1:]):
+        sub = _read_one(t[i:], out)
         if sub is not None:
-            return sub
+            return _drop_if_prohibited(sub, t, i, out)
 
     got = _read_one(t, out)
     if got is not None:
-        return got
+        return _drop_if_prohibited(got, t, eqs[0], out)
     # there WAS an "=" but no clause parsed: that is unreadable, not a presence
     # check. Losing this distinction hides a malformed target.
     out["form"] = "unreadable"
     out["note"] = "an '=' clause that matches no target form"
     return out
+
+
+def _drop_if_prohibited(got: dict, t: str, eq: int, base: dict) -> dict:
+    """A forbidden number is not a target: hand it back as a presence check."""
+    if got["kind"] != "numeric" or not _is_prohibited(t, eq):
+        return got
+    return dict(base, form="prohibited",
+                note="the clause forbids this value; presence check")
 
 
 def _read_one(t: str, base: dict):

@@ -455,14 +455,15 @@ def score_task(
         res.error = "no crux verifiers in augmented package"
         return res
 
-    # A crux verifier with no frozen expected value cannot be matched, so the
-    # grader would be asked to invent the standard. The augmenter is supposed to
-    # exclude these (crux_dropped_no_expected); if one reaches here the package
-    # is inconsistent and the task is not scoreable.
-    no_target = [c for c in crux_ids if not (expected.get(c) or {})]
-    if no_target:
-        res.error = ("package inconsistent: crux verifier(s) with no frozen "
-                     "expected value: " + ", ".join(no_target))
+    # select_crux() keeps an anchor or final-answer verifier that has no frozen
+    # target, because a presence or trap check is graded against its own text (see
+    # NO FROZEN TARGET below). Only one with neither a target nor a text leaves the
+    # grader nothing to judge by.
+    ungradable = [c for c in crux_ids
+                  if not (expected.get(c) or {}) and not vtext.get(c)]
+    if ungradable:
+        res.error = ("package inconsistent: crux verifier(s) with neither a frozen "
+                     "expected value nor a text: " + ", ".join(ungradable))
         return res
 
     # Grade EVERY verifier, not only the crux subset. The crux metrics stay the
