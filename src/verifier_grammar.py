@@ -70,6 +70,27 @@ _RANGE = re.compile(
     r"(?P<unit>%|pp|mln|bn|cr\b|crore|lakh|days?|units?)?",
     re.IGNORECASE)
 
+#: The same range written straight after the "=", with a currency or a unit on each
+#: end: "= ₹290 Cr – ₹308 Cr", "= between ₹195 Lakh and ₹201 Lakh". Both ends are
+#: value tokens, so _read_one tries this before it counts them as two targets.
+#: As in _RANGE, a bare ASCII hyphen needs a cue; so does "and".
+_RANGE_AT_EQ = re.compile(
+    r"=\s*(?P<cue>between\s|(?:in\s+the\s+)?range\s*(?:of\s|:)?)?"
+    rf"\s*{_CUR}?\s*(?P<lo>[\d,]+\.?\d*)\s*(?P<lounit>{_UNIT})?\s*"
+    r"(?(cue)(?:\u2013|\u2014|-|to\b|and\b)|(?:\u2013|\u2014|to\b))"
+    rf"\s*{_CUR}?\s*(?P<hi>[\d,]+\.?\d*)\s*(?P<unit>{_UNIT})?",
+    re.IGNORECASE)
+#: What a range was computed from, not a second target: "(6.8% capture rate)",
+#: ", computed using 5.25% rate"
+_BASIS = re.compile(r"\([^)]*\)|\b(?:computed\s+)?using\b.*", re.IGNORECASE)
+
+#: A wrong figure the verifier rules out after its target: "= 44.0% ...; reporting
+#: 29.6% fails", "= 7.2%, not the internal 4.8% placeholder". "= 4.8% is not the
+#: rate to use" rules out the figure before it, so it is left alone.
+_RULED_OUT = re.compile(
+    r"\breporting\s[^;]*?\sfails\b|(?<!\bis )(?<!\bwas )\bnot\s+the\s.*",
+    re.IGNORECASE)
+
 #: string: '= "exact"'
 _STR = re.compile(r'=\s*"(?P<val>[^"]+)"')
 
@@ -342,6 +363,14 @@ def parse_target(text: str, trap_values=None) -> dict:
 def _read_one(t: str, base: dict):
     """Read ONE '=' clause. Returns a filled dict, or None if nothing parses."""
     out = dict(base)
+    # a figure the verifier rules out is neither the target nor a second one
+    eq = t.find("=")
+    t = t[:eq] + _RULED_OUT.sub("", t[eq:])
+
+    rng = _read_range_at_eq(t, base)
+    if rng is not None:
+        return rng
+
     if _n_values_after_eq(t) >= 2 and not _STR.search(t):
         out["note"] = ("several values in one clause: no single target. Split the "
                        "verifier, or write it as a presence check.")
@@ -410,6 +439,27 @@ def _read_one(t: str, base: dict):
         return out
 
     return None
+
+
+def _read_range_at_eq(t: str, base: dict):
+    """Read '= <lo> - <hi>' as centre +/- half-span, or None if it is not safe.
+
+    Declines a negated clause, ends in different units, and a clause that states
+    another value besides the range."""
+    m = _RANGE_AT_EQ.search(t)
+    if not m or _CONS_NEG.search(t):
+        return None
+    lo, hi = _f(m.group("lo")), _f(m.group("hi"))
+    lounit, unit = m.group("lounit") or "", m.group("unit") or ""
+    if lo is None or hi is None or hi <= lo:
+        return None
+    if lounit and lounit.lower() != unit.lower():
+        return None
+    if _VALUE_TOKEN.search(_BASIS.sub(" ", t[m.end():].split(". ")[0])):
+        return None
+    return dict(base, kind="numeric", value=(lo + hi) / 2.0, tol=(hi - lo) / 2.0,
+                unit=unit, form="numeric_range",
+                note=f"stated as a range {lo:g}-{hi:g}; frozen as centre +/- half-span")
 
 
 def derive_expected_values(verifier_text_block: str,
